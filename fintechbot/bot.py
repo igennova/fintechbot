@@ -29,7 +29,7 @@ def load_env() -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-def _api(token: str, method: str, payload: dict | None = None) -> dict:
+def api(token: str, method: str, payload: dict | None = None) -> dict:
     url = f"https://api.telegram.org/bot{token}/{method}"
     data = None
     headers = {}
@@ -39,6 +39,9 @@ def _api(token: str, method: str, payload: dict | None = None) -> dict:
     request = urllib.request.Request(url, data=data, headers=headers)
     with urllib.request.urlopen(request, timeout=60) as response:
         return json.loads(response.read().decode())
+
+
+_api = api
 
 
 def _download(token: str, file_id: str) -> tuple[bytes, str]:
@@ -89,76 +92,103 @@ def _send(token: str, chat_id: int, text: str) -> None:
         _api(token, "sendMessage", {"chat_id": chat_id, "text": chunk})
 
 
-def main() -> None:
+def require_token() -> str:
+    """Load .env if present and return the configured Telegram bot token."""
     load_env()
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not token:
         raise SystemExit("TELEGRAM_BOT_TOKEN is missing. Put it in .env.")
+    return token
+
+
+def start_agent() -> Agent:
+    """Load the workbook into SQLite and construct the Gemini tool agent."""
     print("Loading workbook into SQLite...")
     conn = load()
-    agent = Agent(conn)
-    me = _api(token, "getMe")
+    return Agent(conn)
+
+
+def handle_update(
+    token: str,
+    agent: Agent,
+    update: dict,
+    histories: dict[int, list],
+    memories: dict[int, dict],
+) -> None:
+    """Process one Telegram update dictionary and send the reply/charts."""
+    message = update.get("message") or {}
+    chat = message.get("chat") or {}
+    chat_id = chat.get("id")
+    if chat_id is None:
+        return
+    text = message.get("text")
+    voice = message.get("voice") or message.get("audio")
+    if voice and not text:
+        try:
+            audio, mime = _download(token, voice["file_id"])
+            if voice.get("mime_type"):
+                mime = voice["mime_type"]
+            text = agent.transcribe(audio, mime)
+        except Exception as exc:  # noqa: BLE001
+            print("Voice error:", exc)
+            _send(token, chat_id, "I got the voice note, but I could not transcribe it. Type the question instead.")
+            return
+        if not text:
+            _send(token, chat_id, "I could not hear any words in that voice note. Try again or type the question.")
+            return
+        print(f"Heard: {text}")
+        _send(token, chat_id, f"Heard: {text}")
+    if not text:
+        return
+    if text.startswith("/start"):
+        _send(
+            token,
+            chat_id,
+            "Ask about Sep–Nov 2026. For example: How much did Zomato pay us in October, and does it match our sales?",
+        )
+        return
+    print(f"Q: {text}")
+    results: list[dict] = []
+    try:
+        reply, history, results, memory = agent.ask(text, histories.get(chat_id), memories.get(chat_id))
+        histories[chat_id] = history[-24:]
+        memories[chat_id] = memory
+    except Exception as exc:  # noqa: BLE001 — show a safe failure on the chat
+        print("Agent error:", exc)
+        reply = "The books are up, but the model call failed. Try that question again in a minute."
+    _send(token, chat_id, reply)
+    for caption, png in chart_images(results):
+        try:
+            _send_photo(token, chat_id, png, caption)
+        except Exception as exc:  # noqa: BLE001
+            print("Chart send failed:", exc)
+    print("A sent.")
+
+
+def run_polling(token: str, agent: Agent) -> None:
+    """Run the Telegram long-polling loop."""
+    me = api(token, "getMe")
     username = me["result"]["username"]
-    print(f"Bot is live at https://t.me/{username}")
+    print(f"Bot is live (polling) at https://t.me/{username}")
     offset = 0
     histories: dict[int, list] = {}
     memories: dict[int, dict] = {}
     while True:
         try:
-            updates = _api(token, "getUpdates", {"timeout": 50, "offset": offset})
+            updates = api(token, "getUpdates", {"timeout": 50, "offset": offset})
         except (urllib.error.URLError, TimeoutError) as exc:
             print("Telegram poll failed:", exc)
             time.sleep(3)
             continue
         for update in updates.get("result", []):
             offset = update["update_id"] + 1
-            message = update.get("message") or {}
-            chat = message.get("chat") or {}
-            chat_id = chat.get("id")
-            if chat_id is None:
-                continue
-            text = message.get("text")
-            voice = message.get("voice") or message.get("audio")
-            if voice and not text:
-                try:
-                    audio, mime = _download(token, voice["file_id"])
-                    if voice.get("mime_type"):
-                        mime = voice["mime_type"]
-                    text = agent.transcribe(audio, mime)
-                except Exception as exc:  # noqa: BLE001
-                    print("Voice error:", exc)
-                    _send(token, chat_id, "I got the voice note, but I could not transcribe it. Type the question instead.")
-                    continue
-                if not text:
-                    _send(token, chat_id, "I could not hear any words in that voice note. Try again or type the question.")
-                    continue
-                print(f"Heard: {text}")
-                _send(token, chat_id, f"Heard: {text}")
-            if not text:
-                continue
-            if text.startswith("/start"):
-                _send(
-                    token,
-                    chat_id,
-                    "Ask about Sep–Nov 2026. For example: How much did Zomato pay us in October, and does it match our sales?",
-                )
-                continue
-            print(f"Q: {text}")
-            results: list[dict] = []
-            try:
-                reply, history, results, memory = agent.ask(text, histories.get(chat_id), memories.get(chat_id))
-                histories[chat_id] = history[-24:]
-                memories[chat_id] = memory
-            except Exception as exc:  # noqa: BLE001 — show a safe failure on the chat
-                print("Agent error:", exc)
-                reply = "The books are up, but the model call failed. Try that question again in a minute."
-            _send(token, chat_id, reply)
-            for caption, png in chart_images(results):
-                try:
-                    _send_photo(token, chat_id, png, caption)
-                except Exception as exc:  # noqa: BLE001
-                    print("Chart send failed:", exc)
-            print("A sent.")
+            handle_update(token, agent, update, histories, memories)
+
+
+def main() -> None:
+    token = require_token()
+    agent = start_agent()
+    run_polling(token, agent)
 
 
 if __name__ == "__main__":

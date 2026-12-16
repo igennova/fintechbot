@@ -47,7 +47,7 @@ Open the printed `https://t.me/...` link, press Start, and ask:
 
 ## Where it stays online
 
-Reviewers use the Telegram link, [t.me/fintechbot](https://t.me/fintechbot). In BotFather, the display name and the username are both `fintechbot` (`/setname`, then `/setusername`). The Python process has to stay running. Stop the copy on your laptop before the hosted copy starts. Telegram only delivers each message to one running bot, so two copies of the same token steal updates from each other.
+Reviewers use the Telegram link, [t.me/fintechbot](https://t.me/fintechbot). In BotFather, the display name and the username are both `fintechbot` (`/setname`, then `/setusername`). Do not reuse the hosted `TELEGRAM_BOT_TOKEN` on your laptop while Railway is running—once a webhook is active on that token, Telegram rejects `getUpdates` polling unless you clear the webhook.
 
 Host it on [Railway](https://railway.com). The start command is already in `railway.toml`:
 
@@ -55,9 +55,9 @@ Host it on [Railway](https://railway.com). The start command is already in `rail
 python -m fintechbot.serve
 ```
 
-That process polls Telegram and also answers `ok` on the port Railway assigns, so the service stays up. In the Railway service variables, set `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.1-flash-lite`. Do not put those values in the repo.
+In Railway, generate a public domain under **Settings → Networking → Generate Domain**. Railway sets `RAILWAY_PUBLIC_DOMAIN`, and `fintechbot.serve` automatically registers `https://<domain>/webhook` with Telegram, validates `X-Telegram-Bot-Api-Secret-Token` on `POST /webhook`, and answers `ok` on `GET /` for health checks. (You can also set `WEBHOOK_URL` or `TELEGRAM_WEBHOOK_SECRET` explicitly; if no public URL variable is set, it falls back to long polling.) In the Railway service variables, set `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`, and `GEMINI_MODEL=gemini-3.1-flash-lite`. Do not put those values in the repo.
 
-Render can run the same command. Use a paid instance that does not sleep. `render.yaml` is set to the starter plan for that reason. A free Render service shuts down after a few minutes without web traffic, and this bot's real traffic arrives through Telegram, not through the health URL, so a sleeping instance stops answering.
+Render can run the same command (`RENDER_EXTERNAL_URL` is picked up automatically for webhook registration). Note that if a free instance goes to sleep, the first webhook request can take a few seconds to wake it up.
 
 The default model is `gemini-3.1-flash-lite` on the free Gemini tier. Change `GEMINI_MODEL` if AI Studio shows a different Flash-Lite id.
 
