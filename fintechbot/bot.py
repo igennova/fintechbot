@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import time
@@ -85,11 +86,46 @@ def _send_photo(token: str, chat_id: int, png: bytes, caption: str) -> None:
         json.loads(response.read().decode())
 
 
-def _send(token: str, chat_id: int, text: str) -> None:
+def split_message(text: str, limit: int = 4000) -> list[str]:
+    """Split long replies on line boundaries so words and HTML tags stay intact."""
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for line in text.splitlines():
+        added = len(line) + (1 if current else 0)
+        if current and current_len + added > limit:
+            chunks.append("\n".join(current))
+            current = []
+            current_len = 0
+        while len(line) > limit:
+            cut = line.rfind(" ", 0, limit + 1)
+            if cut <= 0:
+                cut = limit
+            chunks.append(line[:cut].rstrip())
+            line = line[cut:].lstrip()
+        if line or current:
+            current.append(line)
+            current_len += len(line) + (1 if len(current) > 1 else 0)
+    if current:
+        chunks.append("\n".join(current))
+    return chunks or [text]
+
+
+def _send(token: str, chat_id: int, text: str, parse_mode: str | None = "HTML") -> None:
     # Telegram messages cap at 4096 characters.
-    chunks = [text[i : i + 4000] for i in range(0, len(text), 4000)] or [text]
-    for chunk in chunks:
-        _api(token, "sendMessage", {"chat_id": chat_id, "text": chunk})
+    for chunk in split_message(text, 4000):
+        payload: dict = {"chat_id": chat_id, "text": chunk}
+        if parse_mode:
+            payload["parse_mode"] = parse_mode
+        try:
+            _api(token, "sendMessage", payload)
+        except urllib.error.HTTPError as exc:
+            if parse_mode and exc.code == 400:
+                _api(token, "sendMessage", {"chat_id": chat_id, "text": chunk})
+            else:
+                raise
 
 
 def require_token() -> str:
@@ -137,14 +173,21 @@ def handle_update(
             _send(token, chat_id, "I could not hear any words in that voice note. Try again or type the question.")
             return
         print(f"Heard: {text}")
-        _send(token, chat_id, f"Heard: {text}")
+        _send(token, chat_id, f"<i>Heard:</i> {html.escape(text, quote=False)}")
     if not text:
         return
     if text.startswith("/start"):
         _send(
             token,
             chat_id,
-            "Ask about Sep–Nov 2026. For example: How much did Zomato pay us in October, and does it match our sales?",
+            (
+                "<b>Namma Oota Finance Bot</b>\n"
+                "Ask about Sep–Nov 2026 by text or voice note.\n\n"
+                "<i>Try asking:</i>\n"
+                "• How much did Zomato pay us in October, and does it match our sales?\n"
+                "• Which vendors haven't we paid, and how much do we owe them?\n"
+                "• Which outlet did best last month?"
+            ),
         )
         return
     print(f"Q: {text}")

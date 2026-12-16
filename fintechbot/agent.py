@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
+import html
 import os
+import re
 import sqlite3
 
 from google import genai
 from google.genai import types
-
-import re
 
 from fintechbot.db import OUTLETS
 from fintechbot.reply import format_results
@@ -303,7 +303,7 @@ class Agent:
         if ok:
             reply = format_results(collected)
         elif clarification:
-            reply = clarification
+            reply = html.escape(clarification, quote=False)
         else:
             reply = "I could not match that to the books. Ask about sales, Zomato or Swiggy payouts, unpaid vendors, or cash."
         return reply, contents, collected, memory

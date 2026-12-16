@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import html
+
+
+def _esc(value) -> str:
+    return html.escape(str(value), quote=False)
+
 
 def inr(value) -> str:
     number = float(value or 0)
@@ -21,104 +27,132 @@ def inr(value) -> str:
     return f"{sign}₹{grouped}.{frac}"
 
 
-def _audit(result: dict) -> str:
+def _header(title: str, result: dict) -> list[str]:
     filters = result.get("filters") or {}
     bits = []
     for key in ("platform", "month", "outlet", "channel", "which", "as_of", "metric"):
-        if key in filters and filters[key] not in (None, "none"):
-            bits.append(str(filters[key]))
+        if key in filters and filters[key] not in (None, "none", "all", ""):
+            bits.append(_esc(filters[key]))
+    if filters.get("outlet") == "all":
+        bits.append("all outlets")
     if filters.get("group_by") not in (None, "none"):
-        bits.append(f"by {filters['group_by']}")
+        bits.append(f"by {_esc(filters['group_by'])}")
     if filters.get("overdue_only"):
         bits.append("overdue only")
-    sheets = ", ".join(result.get("sheets") or [])
-    return " · ".join(bits + [f"Sheets: {sheets}"])
+    sheets = ", ".join(_esc(s) for s in (result.get("sheets") or []))
+    suffix = f" · {' · '.join(bits)}" if bits else ""
+    return [
+        f"<b>{_esc(title)}</b>{suffix}",
+        f"<i>Sheets: {sheets}</i>",
+        "",
+    ]
 
 
 def _sales(result: dict) -> list[str]:
     figures = result["figures"]
-    lines = [
-        _audit(result),
-        f"Net sales {inr(figures['net_sales'])}",
-        f"Gross sales {inr(figures['gross_sales'])}",
-        f"Orders {figures['orders']:,.0f}",
-    ]
-    for row in result["rows"]:
-        lines.append(f"- {row['name']}: net {inr(row['net_sales'])}")
+    lines = _header("Sales Summary", result)
+    lines.extend(
+        [
+            f"• <b>Net sales:</b> {inr(figures['net_sales'])}",
+            f"• <b>Gross sales:</b> {inr(figures['gross_sales'])}",
+            f"• <b>Orders:</b> {figures['orders']:,.0f}",
+        ]
+    )
+    if result["rows"]:
+        lines.extend(["", "<b>Breakdown</b>"])
+        for row in result["rows"]:
+            lines.append(f"• <b>{_esc(row['name'])}:</b> {inr(row['net_sales'])}")
     return lines
 
 
 def _payout(result: dict) -> list[str]:
     figures = result["figures"]
-    lines = [
-        _audit(result),
-        f"POS net sales {inr(figures['net_sales'])}",
-        f"Payout expected (payout date in this month) {inr(figures['payout_expected'])}",
-        f"Amount received {inr(figures['amount_received'])}",
-        f"Short received {inr(figures['short_received'])}",
-        f"Sales minus received {inr(figures['sales_minus_received'])}",
-    ]
+    platform = (result.get("filters") or {}).get("platform") or "Aggregator"
+    lines = _header(f"{platform} Payout vs Sales", result)
+    lines.extend(
+        [
+            f"• <b>POS net sales:</b> {inr(figures['net_sales'])}",
+            f"• <b>Payout expected:</b> {inr(figures['payout_expected'])}",
+            f"• <b>Amount received:</b> {inr(figures['amount_received'])}",
+            f"• <b>Short received:</b> {inr(figures['short_received'])}",
+            f"• <b>Sales − received:</b> {inr(figures['sales_minus_received'])}",
+        ]
+    )
     if "biggest_gap_outlet" in figures:
         lines.append(
-            f"Biggest gap: {figures['biggest_gap_outlet']} {inr(figures['biggest_gap'])}"
+            f"• <b>Biggest gap:</b> {_esc(figures['biggest_gap_outlet'])} ({inr(figures['biggest_gap'])})"
         )
-    for row in result["rows"]:
-        mark = "  ← biggest gap" if row.get("biggest_gap") else ""
-        lines.append(
-            f"- {row['name']}: sales {inr(row['net_sales'])}, received {inr(row['amount_received'])}, "
-            f"gap {inr(row['sales_minus_received'])}{mark}"
-        )
-    lines.append(result["notes"])
+    if result["rows"]:
+        lines.extend(["", "<b>By Outlet</b>"])
+        for row in result["rows"]:
+            mark = "  <b>← biggest gap</b>" if row.get("biggest_gap") else ""
+            lines.append(
+                f"• <b>{_esc(row['name'])}:</b> sales {inr(row['net_sales'])} | "
+                f"received {inr(row['amount_received'])} | gap {inr(row['sales_minus_received'])}{mark}"
+            )
+    lines.extend(["", f"<i>{_esc(result['notes'])}</i>"])
     return lines
 
 
 def _vendors(result: dict) -> list[str]:
     figures = result["figures"]
-    lines = [
-        _audit(result),
-        f"Vendors {figures['vendors']}",
-        f"Outstanding {inr(figures['outstanding'])}",
-        f"Of which overdue {inr(figures['overdue'])}",
-    ]
-    for row in result["rows"]:
-        if "vendor_id" in row:
-            lines.append(
-                f"- {row['name']} ({row['vendor_id']}): outstanding {inr(row['outstanding'])}, "
-                f"overdue {inr(row['overdue'])}, credit {row['credit_days']} days"
-            )
-        else:
-            lines.append(
-                f"- {row['name']}: {row['vendors']} vendors, outstanding {inr(row['outstanding'])}, "
-                f"overdue {inr(row['overdue'])}"
-            )
-    lines.append(result["notes"])
+    overdue_only = (result.get("filters") or {}).get("overdue_only")
+    title = "Overdue Vendors" if overdue_only else "Unpaid Vendors"
+    lines = _header(title, result)
+    lines.extend(
+        [
+            f"• <b>Vendors:</b> {figures['vendors']}",
+            f"• <b>Total outstanding:</b> {inr(figures['outstanding'])}",
+            f"• <b>Of which overdue:</b> {inr(figures['overdue'])}",
+        ]
+    )
+    if result["rows"]:
+        lines.extend(["", "<b>Details</b>"])
+        for row in result["rows"]:
+            if "vendor_id" in row:
+                lines.append(
+                    f"• <b>{_esc(row['name'])}</b> (<code>{_esc(row['vendor_id'])}</code>) — "
+                    f"{inr(row['outstanding'])} (overdue {inr(row['overdue'])}, {row['credit_days']}d)"
+                )
+            else:
+                lines.append(
+                    f"• <b>{_esc(row['name'])}:</b> {row['vendors']} vendors — "
+                    f"{inr(row['outstanding'])} (overdue {inr(row['overdue'])})"
+                )
+    lines.extend(["", f"<i>{_esc(result['notes'])}</i>"])
     return lines
 
 
 def _ranking(result: dict) -> list[str]:
     figures = result["figures"]
-    lines = [
-        _audit(result),
-        f"Best outlet: {figures['winner']} by {figures['metric']} {inr(figures['value']) if figures['metric'] != 'orders' else figures['value']}",
-    ]
-    for index, row in enumerate(result["rows"], start=1):
-        value = row[result["filters"]["metric"]]
-        shown = inr(value) if result["filters"]["metric"] != "orders" else f"{value:,.0f}"
-        lines.append(f"{index}. {row['name']} {shown}")
-    lines.append(result["notes"])
+    metric = figures["metric"]
+    top_val = inr(figures["value"]) if metric != "orders" else f"{figures['value']:,.0f}"
+    lines = _header("Outlet Ranking", result)
+    lines.append(f"<b>Best outlet:</b> {_esc(figures['winner'])} ({top_val})")
+    if result["rows"]:
+        lines.append("")
+        for index, row in enumerate(result["rows"], start=1):
+            value = row[result["filters"]["metric"]]
+            shown = inr(value) if metric != "orders" else f"{value:,.0f}"
+            lines.append(f"{index}. <b>{_esc(row['name'])}</b> — {shown}")
+    lines.extend(["", f"<i>{_esc(result['notes'])}</i>"])
     return lines
 
 
 def _cash(result: dict) -> list[str]:
     figures = result["figures"]
-    return [
-        _audit(result),
-        f"Bank balance {inr(figures['bank_balance'])}",
-        f"Vendors in this payment {figures['vendors']}",
-        f"Amount to pay {inr(figures['amount_to_pay'])}",
-        f"Cash left {inr(figures['cash_left'])}",
-        result["notes"],
-    ]
+    lines = _header("Cash After Paying Vendors", result)
+    lines.extend(
+        [
+            f"• <b>Bank balance:</b> {inr(figures['bank_balance'])}",
+            f"• <b>Vendors in payment:</b> {figures['vendors']}",
+            f"• <b>Amount to pay:</b> {inr(figures['amount_to_pay'])}",
+            f"• <b>Cash left:</b> {inr(figures['cash_left'])}",
+            "",
+            f"<i>{_esc(result['notes'])}</i>",
+        ]
+    )
+    return lines
 
 
 FORMATTERS = {
@@ -134,7 +168,7 @@ def format_results(results: list[dict]) -> str:
     blocks = []
     for result in results:
         if not result.get("ok"):
-            blocks.append(result.get("error") or "That filter is not in the books.")
+            blocks.append(_esc(result.get("error") or "That filter is not in the books."))
             continue
         formatter = FORMATTERS[result["tool"]]
         blocks.append("\n".join(formatter(result)))
