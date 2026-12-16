@@ -47,7 +47,7 @@ Open the printed `https://t.me/...` link, press Start, and ask:
 
 ## Where it stays online
 
-Reviewers use the Telegram link, [t.me/fintechbot](https://t.me/fintechbot). In BotFather, the display name and the username are both `fintechbot` (`/setname`, then `/setusername`). Do not reuse the hosted `TELEGRAM_BOT_TOKEN` on your laptop while Railway is running—once a webhook is active on that token, Telegram rejects `getUpdates` polling unless you clear the webhook.
+Reviewers use the Telegram link, [t.me/fini1bot](https://t.me/fini1bot). In BotFather, the bot username is `fini1bot` (`/setusername`). Do not reuse the hosted `TELEGRAM_BOT_TOKEN` on your laptop while Railway is running—once a webhook is active on that token, Telegram rejects `getUpdates` polling unless you clear the webhook.
 
 Host it on [Railway](https://railway.com). The start command is already in `railway.toml`:
 
